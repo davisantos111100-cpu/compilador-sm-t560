@@ -1,0 +1,39 @@
+name: Compilar Android 12 Vanilla
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+    - name: Configurar Espaço e Pacotes
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf lib32readline-dev lib32z1-dev liblz4-tool libncurses5-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 repo libsdl1.2-compat-dev
+
+    - name: Baixar Código Base do Android 12
+      run: |
+        mkdir android && cd android
+        repo init -u https://github.com -b lineage-19.1 --depth=1
+        
+    - name: Baixar Suas Configurações Customizadas
+      run: |
+        cd android
+        # Link de download direto gerado a partir do seu Google Drive
+        curl -L -o projeto.zip "https://google.com"
+        unzip projeto.zip
+        
+    - name: Iniciar Compilação Bacon
+      run: |
+        cd android
+        source build/envsetup.sh
+        lunch lineage_gtel3g-userdebug
+        mka bacon -j$(nproc)
+
+    - name: Enviar ROM Pronta
+      uses: actions/upload-artifact@v4
+      with:
+        name: LineageOS-12-SM-T560-Vanilla
+        path: android/out/target/product/gtel3g/*.zip
+        
