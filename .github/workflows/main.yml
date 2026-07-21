@@ -1,39 +1,98 @@
-name: Compilar Android 12 Vanilla
-
 on:
   workflow_dispatch:
+    inputs:
+      device:
+        description: 'Device codename (ex: gtel3g)'
+        required: true
+        default: 'gtel3g'
+      manifest_url:
+        description: 'Manifest git URL (LineageOS manifest por exemplo)'
+        required: true
+        default: 'https://github.com/LineageOS/android.git'
+      manifest_branch:
+        description: 'Branch do manifest (Lineage 19.1 = Android 12)'
+        required: true
+        default: 'lineage-19.1'
+      custom_zip_url:
+        description: 'URL para um ZIP com device/vendor/kernel overlays (opcional)'
+        required: false
+        default: ''
 
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 720
+    env:
+      JAVA_HOME: /usr/lib/jvm/java-11-openjdk-amd64
+      USE_CCACHE: '1'
+      CCACHE_DIR: ${{ runner.temp }}/ccache
     steps:
-    - name: Configurar Espaço e Pacotes
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf lib32readline-dev lib32z1-dev liblz4-tool libncurses5-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 repo libsdl1.2-compat-dev
+      - name: Instalar pacotes essenciais
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git gnupg gperf lib32readline-dev lib32z1-dev liblz4-tool libncurses5-dev \
+            libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools \
+            xsltproc zip zlib1g-dev python3 libsdl1.2-compat-dev openjdk-11-jdk unzip
 
-    - name: Baixar Código Base do Android 12
-      run: |
-        mkdir android && cd android
-        repo init -u https://github.com -b lineage-19.1 --depth=1
-        
-    - name: Baixar Suas Configurações Customizadas
-      run: |
-        cd android
-        # Link de download direto gerado a partir do seu Google Drive
-        curl -L -o projeto.zip "https://google.com"
-        unzip projeto.zip
-        
-    - name: Iniciar Compilação Bacon
-      run: |
-        cd android
-        source build/envsetup.sh
-        lunch lineage_gtel3g-userdebug
-        mka bacon -j$(nproc)
+      - name: Instalar repo (ferramenta Google repo)
+        run: |
+          mkdir -p ~/bin
+          curl -sSf https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
 
-    - name: Enviar ROM Pronta
-      uses: actions/upload-artifact@v4
-      with:
-        name: LineageOS-12-SM-T560-Vanilla
-        path: android/out/target/product/gtel3g/*.zip
-        
+      - name: Criar workspace android
+        run: mkdir -p android
+
+      - name: Inicializar manifest (repo init)
+        working-directory: android
+        run: |
+          repo init -u "${{ inputs.manifest_url }}" -b "${{ inputs.manifest_branch }}" --depth=1
+
+      - name: Sincronizar repositórios (repo sync)
+        working-directory: android
+        run: |
+          repo sync -c --no-clone-bundle --no-tags -j$(nproc) || repo sync -c --no-tags -j4
+
+      - name: Baixar e aplicar overlay customizado (se fornecido)
+        if: ${{ inputs.custom_zip_url != '' }}
+        working-directory: android
+        run: |
+          curl -L -o custom_overlay.zip "${{ inputs.custom_zip_url }}"
+          unzip custom_overlay.zip -d overlay_tmp
+          # Exemplo: overlay_tmp deve conter device/, vendor/, kernel/ conforme estrutura esperada
+          rsync -a overlay_tmp/ .
+          rm -rf overlay_tmp custom_overlay.zip
+
+      - name: Restaurar cache do ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ runner.os }}-${{ inputs.device }}-${{ inputs.manifest_branch }}-${{ github.ref }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ inputs.device }}-${{ inputs.manifest_branch }}-
+
+      - name: Preparar ambiente de build e compilar
+        working-directory: android
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-11-openjdk-amd64
+          PATH: ${{ env.PATH }}:$HOME/bin
+        run: |
+          # Configura ccache
+          mkdir -p "${CCACHE_DIR}"
+          ccache -M 50G || true
+          export USE_CCACHE=1
+          export CCACHE_DIR="${CCACHE_DIR}"
+
+          # Inicia build
+          source build/envsetup.sh
+          lunch lineage_${{ inputs.device }}-userdebug
+          mka bacon -j$(nproc)
+
+      - name: Upload da ROM gerada
+        uses: actions/upload-artifact@v4
+        with:
+          name: LineageOS-12-${{ inputs.device }}-Vanilla
+          path: android/out/target/product/${{ inputs.device }}/*.zip
